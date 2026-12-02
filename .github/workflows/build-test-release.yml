@@ -49,6 +49,8 @@ jobs:
           test -n "$KS_B64" || { echo "missing TEST_KEYSTORE_JKS_B64 secret"; exit 1; }
           mkdir -p ~/.android
           echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
+          cp ~/.android/debug.keystore "$RUNNER_TEMP/stable.jks"
+          keytool -list -keystore "$RUNNER_TEMP/stable.jks" -storepass android | head -5
 
       - name: Build base debug APK
         working-directory: srcbase
@@ -72,6 +74,9 @@ jobs:
       - name: Verify APK identity and signing
         run: |
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          for v in "$BASE_NAME" "$TARGET_NAME"; do
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/stable.jks" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android "dist/velune-mobile-v${v}-test.apk"
+          done
           for v in "$BASE_NAME" "$TARGET_NAME"; do
             f="dist/velune-mobile-v${v}-test.apk"
             "$BT/aapt" dump badging "$f" | head -1
