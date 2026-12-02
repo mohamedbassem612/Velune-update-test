@@ -20,6 +20,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      ANDROID_USER_HOME: ${{ github.workspace }}/.android
     steps:
       - name: Checkout Velune branch
         uses: actions/checkout@v4
@@ -42,15 +44,53 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Install stable test keystore
+      - name: Install and verify stable test keystore
         env:
           KS_B64: ${{ secrets.TEST_KEYSTORE_JKS_B64 }}
+        shell: bash
         run: |
-          test -n "$KS_B64" || { echo "missing TEST_KEYSTORE_JKS_B64 secret"; exit 1; }
-          mkdir -p ~/.android
-          echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
-          cp ~/.android/debug.keystore "$RUNNER_TEMP/stable.jks"
-          keytool -list -keystore "$RUNNER_TEMP/stable.jks" -storepass android | head -5
+          set -euo pipefail
+
+          test -n "$KS_B64" || {
+            echo "::error::Missing TEST_KEYSTORE_JKS_B64 secret"
+            exit 1
+          }
+
+          mkdir -p "$ANDROID_USER_HOME"
+
+          printf '%s' "$KS_B64" | base64 --decode \
+            > "$ANDROID_USER_HOME/debug.keystore"
+
+          chmod 600 "$ANDROID_USER_HOME/debug.keystore"
+
+          KS="$ANDROID_USER_HOME/debug.keystore"
+
+          keytool -list \
+            -keystore "$KS" \
+            -storetype JKS \
+            -storepass android \
+            -alias androiddebugkey
+
+          KEY_CERT=$(
+            keytool -list -v \
+              -keystore "$KS" \
+              -storetype JKS \
+              -storepass android \
+              -alias androiddebugkey |
+              sed -n 's/.*SHA256: //p' |
+              head -1 |
+              tr -d ':' |
+              tr 'A-F' 'a-f'
+          )
+
+          echo "Keystore certificate: $KEY_CERT"
+
+          test "$KEY_CERT" = "$EXPECT_CERT" || {
+            echo "::error::Keystore certificate does not match EXPECT_CERT"
+            exit 1
+          }
+
+          echo "Stable keystore verified."
 
       - name: Build base debug APK
         working-directory: srcbase
@@ -71,23 +111,91 @@ jobs:
           ./gradlew :app:assembleMobileUniversalDebug --no-daemon --no-parallel --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs=-Xmx4g
           cp app/build/outputs/apk/mobileUniversal/debug/app-mobile-universal-debug.apk "../dist/velune-mobile-v${TARGET_NAME}-test.apk"
 
-      - name: Verify APK identity and signing
+      - name: Align, sign and verify APKs
+        shell: bash
         run: |
+          set -euo pipefail
+
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          for v in "$BASE_NAME" "$TARGET_NAME"; do
-            "$BT/apksigner" sign --ks "$RUNNER_TEMP/stable.jks" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android "dist/velune-mobile-v${v}-test.apk"
-          done
+          KS="$ANDROID_USER_HOME/debug.keystore"
+
           for v in "$BASE_NAME" "$TARGET_NAME"; do
             f="dist/velune-mobile-v${v}-test.apk"
-            "$BT/aapt" dump badging "$f" | head -1
-            "$BT/apksigner" verify --print-certs "$f" | grep 'certificate SHA-256'
+            aligned="${f}.aligned"
+            signed="${f}.signed"
+
+            echo "Processing $f"
+
+            # APK alignment MUST happen before signing.
+            "$BT/zipalign" -f -p 4 "$f" "$aligned"
+
+            # Explicitly sign using the stable JKS.
+            "$BT/apksigner" sign \
+              --ks "$KS" \
+              --ks-type JKS \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              --out "$signed" \
+              "$aligned"
+
+            mv "$signed" "$f"
+            rm "$aligned"
+
+            # Verify alignment.
+            "$BT/zipalign" -c -p 4 "$f"
+
+            # Verify APK signatures.
+            "$BT/apksigner" verify \
+              --verbose \
+              --print-certs \
+              "$f"
           done
-          echo "CERT=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
-          B=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${BASE_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
-          T=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
-          echo "base cert $B target cert $T expected $EXPECT_CERT"
-          test "$B" = "$EXPECT_CERT" || { echo "::error::Base cert is not the stable key"; exit 1; }
-          test "$B" = "$T" || { echo "::error::Signing certificates differ"; exit 1; }
+
+          B=$(
+            "$BT/apksigner" verify --print-certs \
+              "dist/velune-mobile-v${BASE_NAME}-test.apk" |
+              grep 'certificate SHA-256' |
+              head -1 |
+              awk '{print $NF}' |
+              tr 'A-F' 'a-f'
+          )
+
+          T=$(
+            "$BT/apksigner" verify --print-certs \
+              "dist/velune-mobile-v${TARGET_NAME}-test.apk" |
+              grep 'certificate SHA-256' |
+              head -1 |
+              awk '{print $NF}' |
+              tr 'A-F' 'a-f'
+          )
+
+          echo "Expected: $EXPECT_CERT"
+          echo "Base:     $B"
+          echo "Target:   $T"
+
+          test "$B" = "$EXPECT_CERT" || {
+            echo "::error::Base APK certificate mismatch"
+            exit 1
+          }
+
+          test "$T" = "$EXPECT_CERT" || {
+            echo "::error::Target APK certificate mismatch"
+            exit 1
+          }
+
+          test "$B" = "$T" || {
+            echo "::error::APK signing certificates differ"
+            exit 1
+          }
+
+          echo "CERT=$T" >> "$GITHUB_ENV"
+
+          echo "Both APKs are aligned and signed with the stable certificate."
 
       - name: Create delta
         run: |
