@@ -9,10 +9,10 @@ permissions:
 env:
   SRC_REPO: mohamedbassem612/Velune
   SRC_REF: android-incremental-updates
-  BASE_NAME: "1.4.104"
-  BASE_CODE: "110400"
-  TARGET_NAME: "1.4.105"
-  TARGET_CODE: "110500"
+  BASE_NAME: "1.4.105"
+  BASE_CODE: "110500"
+  TARGET_NAME: "1.4.106"
+  TARGET_CODE: "110600"
   BASE_REF: 08afb0e5ff25b8a1d9d84d42aa70532b2af523e7
   EXPECT_CERT: 8ad8a0b592d29355b203c090ebca3dd44838e518d44757912b9495c85a7ed19a
 
@@ -217,4 +217,4 @@ jobs:
             "dist/velune-mobile-v${TARGET_NAME}.vld" \
             "dist/velune-mobile-v${TARGET_NAME}.delta.json" \
             --title "Test update v${TARGET_NAME}" \
-            --notes "Debug test update (welcome scene). Full APK: ${FULL} bytes. Delta patch vs v${BASE_NAME}: ${PATCH} bytes."
+            --notes "Debug test update (visualizer). Full APK: ${FULL} bytes. Delta patch vs v${BASE_NAME}: ${PATCH} bytes."
