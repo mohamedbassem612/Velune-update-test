@@ -1,0 +1,103 @@
+name: Publish incremental test update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SRC_REPO: mohamedbassem612/Velune
+  SRC_REF: android-incremental-updates
+  BASE_NAME: "1.4.101"
+  BASE_CODE: "110100"
+  TARGET_NAME: "1.4.103"
+  TARGET_CODE: "110300"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Velune branch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC_REPO }}
+          ref: ${{ env.SRC_REF }}
+          path: src
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install stable test keystore
+        env:
+          KS_B64: ${{ secrets.TEST_DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS_B64" || { echo "missing TEST_DEBUG_KEYSTORE_B64 secret"; exit 1; }
+          mkdir -p ~/.android
+          echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
+
+      - name: Download installed base APK from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          gh release download "v${BASE_NAME}" --pattern "velune-mobile-v${BASE_NAME}-test.apk" --dir dist
+
+      - name: Build target debug APK
+        working-directory: src
+        env:
+          RELEASE_VERSION_NAME: ${{ env.TARGET_NAME }}
+          RELEASE_VERSION_CODE: ${{ env.TARGET_CODE }}
+        run: |
+          ./gradlew :app:assembleMobileUniversalDebug --no-daemon --no-parallel --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs=-Xmx4g
+          cp app/build/outputs/apk/mobileUniversal/debug/app-mobile-universal-debug.apk "../dist/velune-mobile-v${TARGET_NAME}-test.apk"
+
+      - name: Verify APK identity and signing
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          for v in "$BASE_NAME" "$TARGET_NAME"; do
+            f="dist/velune-mobile-v${v}-test.apk"
+            "$BT/aapt" dump badging "$f" | head -1
+            "$BT/apksigner" verify --print-certs "$f" | grep 'certificate SHA-256'
+          done
+          echo "CERT=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
+          B=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${BASE_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
+          T=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
+          test "$B" = "$T" || { echo "::error::Signing certificates differ"; exit 1; }
+
+      - name: Create delta
+        run: |
+          python3 src/scripts/create_delta.py \
+            --base "dist/velune-mobile-v${BASE_NAME}-test.apk" \
+            --target "dist/velune-mobile-v${TARGET_NAME}-test.apk" \
+            --patch "dist/velune-mobile-v${TARGET_NAME}.vld" \
+            --manifest "dist/velune-mobile-v${TARGET_NAME}.delta.json" \
+            --device mobile \
+            --package com.nikhil.yt.debug \
+            --base-version-code "$BASE_CODE" \
+            --target-version-code "$TARGET_CODE" \
+            --cert-sha256 "$CERT" \
+            --patch-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${TARGET_NAME}/velune-mobile-v${TARGET_NAME}.vld"
+          ls -l dist
+          cat "dist/velune-mobile-v${TARGET_NAME}.delta.json"
+
+      - name: Publish target release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete "v${TARGET_NAME}" --yes --cleanup-tag 2>/dev/null || true
+          FULL=$(stat -c %s "dist/velune-mobile-v${TARGET_NAME}-test.apk")
+          PATCH=$(stat -c %s "dist/velune-mobile-v${TARGET_NAME}.vld")
+          gh release create "v${TARGET_NAME}" \
+            "dist/velune-mobile-v${TARGET_NAME}-test.apk" \
+            "dist/velune-mobile-v${TARGET_NAME}.vld" \
+            "dist/velune-mobile-v${TARGET_NAME}.delta.json" \
+            --title "Test update v${TARGET_NAME}" \
+            --notes "Debug test update (Home settings button removed). Full APK: ${FULL} bytes. Delta patch vs v${BASE_NAME}: ${PATCH} bytes."
