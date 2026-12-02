@@ -9,10 +9,10 @@ permissions:
 env:
   SRC_REPO: mohamedbassem612/Velune
   SRC_REF: android-incremental-updates
-  BASE_NAME: "1.4.99"
-  BASE_CODE: "109900"
-  TARGET_NAME: "1.4.100"
-  TARGET_CODE: "110000"
+  BASE_NAME: "1.4.101"
+  BASE_CODE: "110100"
+  TARGET_NAME: "1.4.102"
+  TARGET_CODE: "110200"
 
 jobs:
   build:
@@ -94,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for t in "v${BASE_NAME}" "v${TARGET_NAME}"; do
+          for t in v1.4.99 v1.4.100 "v${BASE_NAME}" "v${TARGET_NAME}"; do
             gh release delete "$t" --yes --cleanup-tag 2>/dev/null || true
           done
           FULL=$(stat -c %s "dist/velune-mobile-v${TARGET_NAME}-test.apk")
