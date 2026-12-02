@@ -9,10 +9,12 @@ permissions:
 env:
   SRC_REPO: mohamedbassem612/Velune
   SRC_REF: android-incremental-updates
-  BASE_NAME: "1.4.101"
-  BASE_CODE: "110100"
-  TARGET_NAME: "1.4.102"
-  TARGET_CODE: "110200"
+  BASE_NAME: "1.4.103"
+  BASE_CODE: "110300"
+  TARGET_NAME: "1.4.104"
+  TARGET_CODE: "110400"
+  BASE_REF: 08afb0e5ff25b8a1d9d84d42aa70532b2af523e7
+  EXPECT_CERT: 8ad8a0b592d29355b203c090ebca3dd44838e518d44757912b9495c85a7ed19a
 
 jobs:
   build:
@@ -26,6 +28,13 @@ jobs:
           ref: ${{ env.SRC_REF }}
           path: src
 
+      - name: Checkout Velune base commit (before Home change)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC_REPO }}
+          ref: ${{ env.BASE_REF }}
+          path: srcbase
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,14 +44,14 @@ jobs:
 
       - name: Install stable test keystore
         env:
-          KS_B64: ${{ secrets.TEST_DEBUG_KEYSTORE_B64 }}
+          KS_B64: ${{ secrets.TEST_KEYSTORE_JKS_B64 }}
         run: |
-          test -n "$KS_B64" || { echo "missing TEST_DEBUG_KEYSTORE_B64 secret"; exit 1; }
+          test -n "$KS_B64" || { echo "missing TEST_KEYSTORE_JKS_B64 secret"; exit 1; }
           mkdir -p ~/.android
           echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
 
       - name: Build base debug APK
-        working-directory: src
+        working-directory: srcbase
         env:
           RELEASE_VERSION_NAME: ${{ env.BASE_NAME }}
           RELEASE_VERSION_CODE: ${{ env.BASE_CODE }}
@@ -71,6 +80,8 @@ jobs:
           echo "CERT=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
           B=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${BASE_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
           T=$("$BT/apksigner" verify --print-certs "dist/velune-mobile-v${TARGET_NAME}-test.apk" | grep 'certificate SHA-256' | head -1 | awk '{print $NF}')
+          echo "base cert $B target cert $T expected $EXPECT_CERT"
+          test "$B" = "$EXPECT_CERT" || { echo "::error::Base cert is not the stable key"; exit 1; }
           test "$B" = "$T" || { echo "::error::Signing certificates differ"; exit 1; }
 
       - name: Create delta
@@ -94,7 +105,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for t in v1.4.99 v1.4.100 "v${BASE_NAME}" "v${TARGET_NAME}"; do
+          for t in v1.4.99 v1.4.100 v1.4.101 v1.4.102 "v${BASE_NAME}" "v${TARGET_NAME}"; do
             gh release delete "$t" --yes --cleanup-tag 2>/dev/null || true
           done
           FULL=$(stat -c %s "dist/velune-mobile-v${TARGET_NAME}-test.apk")
